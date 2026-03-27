@@ -1,35 +1,12 @@
 import { Hono } from 'hono';
-import { sign, verify } from 'hono/jwt';
-import { PrismaClient } from '@prisma/client';
+import { sign } from 'hono/jwt';
 import { ZodError } from 'zod';
 import { getGitHubUserByCode, GitHubServiceError } from '../github.js';
+import { prisma } from '../prisma.js';
+import { verifyJwtFromHeader } from '../utils/jwt.js';
 import { githubCallbackSchema } from '../utils/validation.js';
 
-const prisma = new PrismaClient();
 const authRoute = new Hono();
-
-async function verifyJwtFromHeader(authHeader: string | undefined) {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return { error: 'Unauthorized' as const };
-  }
-
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    return { error: 'Unauthorized' as const };
-  }
-
-  const secret = process.env.JWT_SECRET;
-  if (!secret) {
-    return { error: 'JWT secret is not configured' as const };
-  }
-
-  try {
-    const payload = await verify(token, secret, 'HS256');
-    return { payload };
-  } catch {
-    return { error: 'Invalid token' as const };
-  }
-}
 
 authRoute.post('/github/callback', async (c) => {
   try {
@@ -102,9 +79,8 @@ authRoute.get('/me', async (c) => {
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
-  const userId = typeof verified.payload.userId === 'string'
-    ? verified.payload.userId
-    : '';
+  const userId =
+    typeof verified.payload.userId === 'string' ? verified.payload.userId : '';
 
   if (!userId) {
     return c.json({ error: 'Unauthorized' }, 401);

@@ -4,7 +4,14 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:seed": "node prisma/seed.mjs",
+    "db:studio": "prisma studio --port 5555"
+  },
+  "prisma": {
+    "seed": "node prisma/seed.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1.19.11",
@@ -17,6 +24,7 @@
     "@types/node": "^20.11.17",
     "prisma": "^5.22.0",
     "tsx": "^4.7.1",
-    "typescript": "^5.8.3"
+    "typescript": "^5.8.3",
+    "vitest": "^3.0.5"
   }
 }
