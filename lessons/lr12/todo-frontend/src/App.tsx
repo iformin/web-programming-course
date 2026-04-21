@@ -12,10 +12,14 @@ type ServerTodo = {
 type QueueAction = {
   id: string;
   type: 'create' | 'toggle' | 'delete';
+  todoId?: number;
+  title?: string;
+  done?: boolean;
   ts: number;
 };
 
 const API_BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3001';
+const QUEUE_STORAGE_KEY = 'todo-offline-queue-v1';
 
 function toLocalText(value: string) {
   const normalized = value.includes(' ') ? value.replace(' ', 'T') : value;
@@ -71,7 +75,8 @@ async function apiDelete(todoId: number): Promise<void> {
 }
 
 function registerServiceWorkerStarter() {
-  // TODO(PWA-1): зарегистрируйте Service Worker.
+  if (!('serviceWorker' in navigator)) return;
+  void navigator.serviceWorker.register('/sw.js');
 }
 
 export default function App() {
@@ -80,12 +85,44 @@ export default function App() {
   const [message, setMessage] = useState<string>('');
   const [inputValue, setInputValue] = useState<string>('');
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
-  const [queueActions] = useState<QueueAction[]>([]);
+  const [queueActions, setQueueActions] = useState<QueueAction[]>([]);
 
   const refreshFromServer = useCallback(async () => {
     const serverTodos = await apiFetchTodos();
     setTodos(serverTodos);
   }, []);
+
+  const pushQueueAction = useCallback((action: Omit<QueueAction, 'id' | 'ts'>) => {
+    const item: QueueAction = {
+      ...action,
+      id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      ts: Date.now(),
+    };
+    setQueueActions((prev) => [...prev, item]);
+  }, []);
+
+  const flushQueue = useCallback(async () => {
+    if (!navigator.onLine || queueActions.length === 0) return;
+
+    const rest: QueueAction[] = [];
+    for (const action of queueActions) {
+      try {
+        if (action.type === 'create' && action.title) {
+          await apiCreate(action.title);
+        } else if (action.type === 'toggle' && typeof action.todoId === 'number' && typeof action.done === 'boolean') {
+          await apiToggle(action.todoId, action.done);
+        } else if (action.type === 'delete' && typeof action.todoId === 'number') {
+          await apiDelete(action.todoId);
+        }
+      } catch {
+        rest.push(action);
+      }
+    }
+
+    setQueueActions(rest);
+    await refreshFromServer();
+    setMessage(rest.length === 0 ? 'Очередь синхронизирована.' : `Синхронизировано частично, осталось: ${rest.length}`);
+  }, [queueActions, refreshFromServer]);
 
   const onCreate = useCallback(
     async (title: string) => {
@@ -97,11 +134,11 @@ export default function App() {
         await refreshFromServer();
         setMessage('Задача добавлена.');
       } catch {
-        // TODO(PWA-3): если сеть недоступна, положить create-действие в офлайн-очередь.
-        setMessage('Не удалось добавить задачу. Реализуйте офлайн-очередь для этого сценария.');
+        pushQueueAction({ type: 'create', title: trimmed });
+        setMessage('Офлайн: добавление в очереди.');
       }
     },
-    [refreshFromServer]
+    [pushQueueAction, refreshFromServer]
   );
 
   const onToggle = useCallback(
@@ -111,11 +148,11 @@ export default function App() {
         await refreshFromServer();
         setMessage('Статус обновлен.');
       } catch {
-        // TODO(PWA-3): при ошибке сети не терять toggle-действие, а складывать в очередь.
-        setMessage('Не удалось обновить статус. Добавьте fallback в офлайн-очередь.');
+        pushQueueAction({ type: 'toggle', todoId: todo.id, done: !todo.done });
+        setMessage('Офлайн: изменение в очереди.');
       }
     },
-    [refreshFromServer]
+    [pushQueueAction, refreshFromServer]
   );
 
   const onDelete = useCallback(
@@ -125,11 +162,11 @@ export default function App() {
         await refreshFromServer();
         setMessage('Задача удалена.');
       } catch {
-        // TODO(PWA-3): при ошибке сети не терять delete-действие, а складывать в очередь.
-        setMessage('Не удалось удалить задачу. Добавьте fallback в офлайн-очередь.');
+        pushQueueAction({ type: 'delete', todoId: todo.id });
+        setMessage('Офлайн: удаление в очереди.');
       }
     },
-    [refreshFromServer]
+    [pushQueueAction, refreshFromServer]
   );
 
   const onSubmit = useCallback(
@@ -143,6 +180,18 @@ export default function App() {
   );
 
   useEffect(() => {
+    const saved = localStorage.getItem(QUEUE_STORAGE_KEY);
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as QueueAction[];
+        if (Array.isArray(parsed)) {
+          setQueueActions(parsed);
+        }
+      } catch {
+        setQueueActions([]);
+      }
+    }
+
     registerServiceWorkerStarter();
 
     let cancelled = false;
@@ -169,13 +218,29 @@ export default function App() {
   }, [refreshFromServer]);
 
   useEffect(() => {
-    // TODO(PWA-2): добавьте обработчики online/offline.
-    // window.addEventListener('online', ...)
-    // window.addEventListener('offline', ...)
-    // и обновляйте isOnline + message.
+    localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(queueActions));
+  }, [queueActions]);
 
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      setMessage('Сеть восстановлена, запускаю синхронизацию...');
+      void flushQueue();
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      setMessage('Офлайн режим: действия попадут в очередь.');
+    };
+
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
     setIsOnline(navigator.onLine);
-  }, []);
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [flushQueue]);
 
   return (
     <main className="app">
@@ -198,20 +263,14 @@ export default function App() {
           onChange={(event) => setInputValue(event.target.value)}
         />
         <button type="submit">Добавить</button>
-        <button type="button" disabled>
-          Синхронизация (TODO)
+        <button type="button" onClick={() => void flushQueue()} disabled={!isOnline || queueActions.length === 0}>
+          Синхронизация
         </button>
       </form>
 
       <section className="meta">
         <span className="badge">Офлайн-очередь: {queueActions.length}</span>
-        <span className="badge">sync: TODO</span>
-      </section>
-
-      <section className="todo-note">
-        <p>
-          TODO(PWA-4): реализуйте очередь операций и автоматическую отправку после события <code>online</code>.
-        </p>
+        <span className="badge">sync: {queueActions.length === 0 ? 'idle' : 'pending'}</span>
       </section>
 
       {message ? <div className="message">{message}</div> : null}
